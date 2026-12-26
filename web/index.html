@@ -245,6 +245,14 @@
       <code>/density</code> (tamaño del texto) y <code>/deps</code>
       (estado de la radio).
     </p>
+    <div class="note" style="margin-top:18px">
+      <strong>Privados cifrados (v0.3.0).</strong> <code>/dm APODO</code> abre
+      un hilo privado por persona —o pulsa <kbd>intro</kbd> sobre un par en el
+      panel Pares—. Cada mensaje va cifrado con X25519 + HKDF + ChaCha20-Poly1305
+      y firmado con Ed25519; sólo viaja por el enlace directo con esa persona,
+      sin relevo ni difusión. <code>/general</code> o <kbd>esc</kbd> con la
+      entrada vacía vuelven al chat público.
+    </div>
   </section>
 
   <section id="nodo">
@@ -261,9 +269,9 @@
         fijo — y <code>bluebl --nodo --off</code> lo detiene. El log
         queda en <code>~/.config/bluebl/nodo.log</code>.</p></div>
       <div class="card"><h3>Qué reenvía (y qué no)</h3><p>Sólo el chat
-        público en difusión que ya circula por la malla. No hay mensajes
-        dirigidos ni privados entre teléfonos que BlueBl pueda
-        descifrar ni reenviar.</p></div>
+        público en difusión que ya circula por la malla. Los privados
+        cifrados van dirigidos y sólo se entregan por enlace directo entre
+        las dos personas: ningún nodo puede leerlos ni reenviarlos.</p></div>
     </div>
   </section>
 
