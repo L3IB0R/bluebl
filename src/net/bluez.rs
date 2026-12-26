@@ -667,8 +667,8 @@ async fn handle_packet(
             let decoded = ChatMessage::decode(&packet.payload)
                 .ok()
                 .filter(|m| !m.content.is_empty() && !m.sender.is_empty());
-            let (text, channel, claimed) = match decoded {
-                Some(m) => (m.content, m.channel, Some(m.sender)),
+            let (text, channel, claimed, mentions) = match decoded {
+                Some(m) => (m.content, m.channel, Some(m.sender), m.mentions),
                 None => {
                     // El binario que no se entiende (o que la app de
                     // referencia reenvía mezclado con U+FFFD) jamás es un
@@ -683,7 +683,7 @@ async fn handle_packet(
                         ));
                         return;
                     }
-                    (text.to_string(), None, None)
+                    (text.to_string(), None, None, Vec::new())
                 }
             };
             if text.is_empty() {
@@ -712,6 +712,7 @@ async fn handle_packet(
                 nick: claimed,
                 channel,
                 text,
+                mentions,
             });
         }
         other => {

@@ -28,6 +28,8 @@ pub enum MeshEvent {
         /// acepta `None` (texto plano) o `#general`: el resto se descarta.
         channel: Option<String>,
         text: String,
+        /// Apodos mencionados con `@apodo` en el payload binario.
+        mentions: Vec<String>,
     },
     Status(String),
 }

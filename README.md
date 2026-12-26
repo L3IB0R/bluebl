@@ -36,6 +36,9 @@ Página web: **https://bluebl.surge.sh**
   plano, igual que lo hace la app: lo que escribes en BlueBl se ve en su
   pantalla y lo que escribe ella se ve aquí, sin ruido ni mensajes
   cruzados de canales ajenos.
+- **Menciones `@apodo`.** Si escribes `@` y el apodo de alguien de la malla,
+  el mensaje viaja como `ChatMessage` binario con `mentions` (compatible con
+  la app Android) y, cuando te mencionan, la línea se marca con «te mencionó».
 - **42 temas** en cuatro categorías (base y accesibilidad, terminales,
   juegos, cine), con selector en caliente (Ctrl+T) y persistencia.
 - **Panel adaptable.** Pantalla ancha con la lista de pares a la izquierda;

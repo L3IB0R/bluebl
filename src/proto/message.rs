@@ -269,4 +269,26 @@ mod tests {
         let bytes = m.encode();
         assert!(ChatMessage::decode(&bytes[..10]).is_err());
     }
+
+    #[test]
+    fn fixture_cruzado_con_android() {
+        // Mismo fixture que MentionsTest.kt (Android): flags=MENTIONS,
+        // ts=1700000000123, id=ab12cd34, sender=neon, content="hola @luna",
+        // mentions=["luna"].
+        let m = ChatMessage {
+            id: "ab12cd34".into(),
+            sender: "neon".into(),
+            content: "hola @luna".into(),
+            timestamp_ms: 1_700_000_000_123,
+            mentions: vec!["luna".into()],
+            ..Default::default()
+        };
+        let hex = hex::encode(m.encode());
+        assert_eq!(
+            hex,
+            "200000018bcfe5687b086162313263643334046e656f6e000a686f6c6120406c756e6101046c756e61"
+        );
+        let q = ChatMessage::decode(&m.encode()).unwrap();
+        assert_eq!(q.mentions, vec!["luna".to_string()]);
+    }
 }

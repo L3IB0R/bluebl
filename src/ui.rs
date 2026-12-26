@@ -213,16 +213,33 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect, bordered: bool) {
                 ),
                 Span::styled(msg.text.clone(), Style::default().fg(pal.fg)),
             ])),
-            LineKind::Peer => lines.push(Line::from(vec![
-                ts,
-                Span::styled(
-                    format!("{}: ", msg.sender),
-                    Style::default()
-                        .fg(pal.accent2)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(msg.text.clone(), Style::default().fg(pal.peer_msg)),
-            ])),
+            LineKind::Peer => {
+                let mut spans = vec![
+                    ts,
+                    Span::styled(
+                        format!("{}: ", msg.sender),
+                        Style::default()
+                            .fg(pal.accent2)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if msg.mentions_me {
+                    spans.push(Span::styled(
+                        " te mencionó ",
+                        Style::default()
+                            .fg(pal.bg)
+                            .bg(pal.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(" ", Style::default().fg(pal.bg)));
+                }
+                let mut text_style = Style::default().fg(pal.peer_msg);
+                if msg.mentions_me {
+                    text_style = text_style.fg(pal.accent).add_modifier(Modifier::BOLD);
+                }
+                spans.push(Span::styled(msg.text.clone(), text_style));
+                lines.push(Line::from(spans));
+            }
             LineKind::System => lines.push(Line::from(vec![
                 Span::styled(" ", Style::default().fg(pal.bg)),
                 ts,

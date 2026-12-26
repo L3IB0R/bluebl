@@ -131,6 +131,8 @@ pub struct ChatLine {
     pub kind: LineKind,
     pub sender: String,
     pub text: String,
+    /// El mensaje menciona con @apodo a este equipo.
+    pub mentions_me: bool,
 }
 
 /// Un par visto en la malla.
@@ -260,6 +262,7 @@ impl App {
                 kind: LineKind::System,
                 sender: String::new(),
                 text: "bienvenida a BlueBl · escribe /help para los comandos".into(),
+                mentions_me: false,
             }],
         );
         App {
@@ -331,6 +334,7 @@ impl App {
             kind: LineKind::System,
             sender: String::new(),
             text: text.into(),
+            mentions_me: false,
         });
     }
 
@@ -340,6 +344,7 @@ impl App {
             kind: LineKind::Error,
             sender: String::new(),
             text: text.into(),
+            mentions_me: false,
         });
     }
 
@@ -466,6 +471,7 @@ impl App {
                     nick,
                     channel,
                     text,
+                    mentions,
                 } => {
                     // Nuestro propio eco (malla con saltos): ya está en el chat.
                     if from == self.peer_id_hex() {
@@ -485,11 +491,13 @@ impl App {
                         .or(nick.filter(|n| !n.is_empty()))
                         .unwrap_or_else(|| from.chars().take(8).collect());
 
+                    let mentions_me = mentions_me(&mentions, &self.nickname);
                     self.push_line(ChatLine {
                         time: now_hm(),
                         kind: LineKind::Peer,
                         sender,
                         text,
+                        mentions_me,
                     });
                 }
                 MeshEvent::Status(s) => self.status = s,
@@ -662,17 +670,75 @@ impl App {
                 kind: LineKind::Own,
                 sender: self.nickname.clone(),
                 text: text.clone(),
+                mentions_me: false,
             };
             self.push_line(line);
             self.transmit(&text);
         }
     }
 
+    /// Apodos de la malla mencionados con `@apodo` en el texto (sin distinguir
+    /// mayúsculas, en orden de aparición y sin repetir).
+    fn mentions_in(&self, text: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] != b'@' {
+                i += 1;
+                continue;
+            }
+            // Evita correos y @pegados a otra palabra.
+            if i > 0 {
+                let prev = text[..i].chars().next_back().unwrap_or(' ');
+                if prev.is_alphanumeric() || prev == '_' || prev == '.' || prev == '-' {
+                    i += 1;
+                    continue;
+                }
+            }
+            let rest = &text[i + 1..];
+            let token: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if token.is_empty() {
+                i += 1;
+                continue;
+            }
+            if let Some(peer) = self
+                .peers
+                .iter()
+                .find(|p| p.nickname.eq_ignore_ascii_case(&token))
+            {
+                if !found
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(&peer.nickname))
+                {
+                    found.push(peer.nickname.clone());
+                }
+            }
+            i += 1 + token.len();
+        }
+        found
+    }
+
+    /// Payload que se pone en el wire: texto plano si no hay menciones a
+    /// alguien de la malla; `ChatMessage` binario con `mentions` si las hay.
+    fn chat_payload(&self, text: &str) -> Vec<u8> {
+        let mentions = self.mentions_in(text);
+        if mentions.is_empty() {
+            return text.as_bytes().to_vec();
+        }
+        let mut msg = crate::proto::ChatMessage::new(self.nickname.clone(), text);
+        msg.mentions = mentions;
+        msg.encode()
+    }
+
     /// Codifica, firma y transmite un mensaje por la malla (si hay radio).
     ///
-    /// Todo sale como texto UTF-8 plano en broadcast, igual que la app de
-    /// referencia: es lo único que su general entiende y lo único que
-    /// nosotros mostramos. Ni canales ni MDs por el wire.
+    /// Sin menciones sale como texto UTF-8 plano en broadcast, igual que la
+    /// app de referencia. Con `@apodo` de alguien de la malla sale el
+    /// `ChatMessage` binario con la lista `mentions`.
     fn transmit(&mut self, text: &str) {
         use crate::net::{fragment_packet, NetCommand};
         use crate::proto::packet::msg_type;
@@ -682,10 +748,11 @@ impl App {
             return; // sin radio: el mensaje se quedó en pantalla
         };
 
+        let payload = self.chat_payload(text);
         let mut pkt = Packet::new(
             msg_type::MESSAGE,
             self.identity.peer_id(),
-            text.as_bytes().to_vec(),
+            payload,
         );
         pkt.recipient = Some(BROADCAST);
         if let Err(e) = pkt.sign(self.identity.signing_key()) {
@@ -742,6 +809,7 @@ impl App {
                     kind: LineKind::Action,
                     sender: self.nickname.clone(),
                     text: action,
+                    mentions_me: false,
                 });
             }
             Command::Who | Command::Peers => {
@@ -918,6 +986,15 @@ impl App {
         self.system("modo nodo desactivado — vuelves al chat.");
         self.status = "anunciando en la malla".into();
     }
+}
+
+/// ¿La lista de menciones incluye el apodo de este equipo?
+fn mentions_me(mentions: &[String], my_nick: &str) -> bool {
+    let mine = my_nick.trim().to_lowercase();
+    !mine.is_empty()
+        && mentions
+            .iter()
+            .any(|m| m.trim().to_lowercase() == mine)
 }
 
 /// Hora local como "HH:MM".
@@ -1169,6 +1246,7 @@ mod tests {
             nick: None,
             channel: None,
             text: "¿alguien ahí?".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1195,6 +1273,7 @@ mod tests {
             nick: Some("otro_apodo".into()),
             channel: None,
             text: "hola".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1209,6 +1288,7 @@ mod tests {
             nick: Some("luna".into()),
             channel: None,
             text: "para todos".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1227,6 +1307,7 @@ mod tests {
             nick: Some("luna".into()),
             channel: Some("#soporte".into()),
             text: "¿hay alguien?".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1269,6 +1350,7 @@ mod tests {
             nick: Some(app.nickname.clone()),
             channel: None,
             text: "hola".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1335,6 +1417,7 @@ mod tests {
             nick: Some("luna".into()),
             channel: Some("@dm".into()),
             text: "para tus ojos solos".into(),
+            mentions: vec![],
         })
         .unwrap();
         app.drain_mesh();
@@ -1583,5 +1666,69 @@ mod tests {
             texto.contains("dirigidos") || texto.contains("privados"),
             "dice que no reenvía privados: {texto}"
         );
+    }
+
+    #[test]
+    fn mencion_entrante_marca_la_linea_si_es_para_mi() {
+        let (mut app, tx) = test_app();
+        tx.send(MeshEvent::PeerJoined {
+            id: "aabbccdd00112233".into(),
+            nickname: "luna".into(),
+            noise_public: String::new(),
+            signing_public: String::new(),
+        })
+        .unwrap();
+        app.drain_mesh();
+        tx.send(MeshEvent::Message {
+            from: "aabbccdd00112233".into(),
+            nick: Some("luna".into()),
+            channel: None,
+            text: "hola @prueba".into(),
+            mentions: vec!["PRUEBA".into()],
+        })
+        .unwrap();
+        tx.send(MeshEvent::Message {
+            from: "aabbccdd00112233".into(),
+            nick: Some("luna".into()),
+            channel: None,
+            text: "hola @otra".into(),
+            mentions: vec!["otra".into()],
+        })
+        .unwrap();
+        app.drain_mesh();
+        let peer_lines: Vec<&ChatLine> = app
+            .lines()
+            .iter()
+            .filter(|l| l.kind == LineKind::Peer)
+            .collect();
+        assert_eq!(peer_lines.len(), 2);
+        assert!(peer_lines[0].mentions_me);
+        assert!(!peer_lines[1].mentions_me);
+    }
+
+    #[test]
+    fn enviar_mencion_empaca_chatmessage_binario() {
+        let (mut app, tx) = test_app();
+        tx.send(MeshEvent::PeerJoined {
+            id: "aabbccdd00112233".into(),
+            nickname: "Luna".into(),
+            noise_public: String::new(),
+            signing_public: String::new(),
+        })
+        .unwrap();
+        app.drain_mesh();
+
+        // Sin @ a alguien de la malla: texto plano como siempre.
+        assert_eq!(app.chat_payload("hola a todos"), b"hola a todos".to_vec());
+        // @ a alguien que no está: tampoco es mención.
+        assert_eq!(app.chat_payload("hola @nadie"), b"hola @nadie".to_vec());
+        // Correo o @pegado a palabra: no cuenta.
+        assert_eq!(app.chat_payload("correo@luna"), b"correo@luna".to_vec());
+
+        let payload = app.chat_payload("hola @luna y otra vez @LUNA, @nadie!");
+        let msg = crate::proto::ChatMessage::decode(&payload).unwrap();
+        assert_eq!(msg.sender, "prueba");
+        assert_eq!(msg.content, "hola @luna y otra vez @LUNA, @nadie!");
+        assert_eq!(msg.mentions, vec!["Luna".to_string()]);
     }
 }
