@@ -15,9 +15,16 @@ pub enum MeshEvent {
         /// que un contacto conocido no cambió de identidad.
         noise_public: String,
         signing_public: String,
+        /// El anuncio declara la capacidad de privados cifrados.
+        can_private: bool,
     },
     PeerLeft {
         id: String,
+    },
+    /// Cambió el enlace directo (solo éste permite privados: sin relevo).
+    DirectLink {
+        id: String,
+        direct: bool,
     },
     Message {
         /// ID completo del remitente (16 hex); la TUI lo resuelve a apodo.
@@ -30,6 +37,16 @@ pub enum MeshEvent {
         text: String,
         /// Apodos mencionados con `@apodo` en el payload binario.
         mentions: Vec<String>,
+    },
+    /// Privado entrante ya verificado (firma + identidad) y descifrado.
+    PrivateMessage {
+        from: String,
+        nick: Option<String>,
+        text: String,
+    },
+    /// No se pudo entregar un privado: no hay enlace directo con ese peer.
+    PrivateFailed {
+        id: String,
     },
     Status(String),
 }

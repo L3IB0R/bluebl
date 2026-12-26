@@ -29,6 +29,10 @@ pub enum Command {
     Fp(Option<String>),
     /// `/nodo` — activar/desactivar el modo nodo (repetidor de la malla).
     Nodo,
+    /// `/dm APODO` — abrir privado cifrado (solo alcance directo).
+    Dm(String),
+    /// `/general` — volver al chat público.
+    General,
     /// Comando no reconocido (se reporta, no se envía como mensaje).
     Unknown(String),
 }
@@ -67,6 +71,8 @@ pub fn parse(input: &str) -> Option<Command> {
             Some(args.to_string())
         }),
         "nodo" | "node" | "repetidor" | "relay" => Command::Nodo,
+        "dm" | "privado" | "private" => Command::Dm(args.to_string()),
+        "general" | "g" | "sala" => Command::General,
         // Comando desconocido: se reporta, no se envía como mensaje.
         other => Command::Unknown(other.to_string()),
     })
@@ -93,11 +99,14 @@ pub fn help_text() -> Vec<String> {
         "  /fp [apodo]       huella digital para comparar con el teléfono".into(),
         "  /accept APODO     añadir contacto tras comparar huellas (★)".into(),
         "  /nodo             modo nodo: reenvía paquetes entre vecinos".into(),
+        "  /dm APODO         abrir privado cifrado (solo alcance directo)".into(),
+        "  /general          volver al chat público (o Esc vacío)".into(),
         "  /help             esta ayuda".into(),
         "  /quit             salir".into(),
         String::new(),
         "Teclas:".into(),
-        "  intro enviar · tab panel · ↑↓ / avpag rePag desplazar".into(),
+        "  intro enviar (en Pares: abrir privado) · tab panel".into(),
+        "  ↑↓ / avpag rePag desplazar · Esc vacío: volver a general".into(),
         "  F1 o ctrl+H ayuda      ctrl+T temas       ctrl+Q salir".into(),
         "  ctrl+W quién está      ctrl+F tu huella    ctrl+L limpiar".into(),
         "  ctrl+P QR de emparejar ctrl+N tu apodo     F6 modo nodo".into(),
@@ -148,6 +157,14 @@ mod tests {
             parse("/msg luna hola"),
             Some(Command::Unknown("msg".into()))
         );
+    }
+
+    #[test]
+    fn privados_y_general() {
+        assert_eq!(parse("/dm luna"), Some(Command::Dm("luna".into())));
+        assert_eq!(parse("/privado luna"), Some(Command::Dm("luna".into())));
+        assert_eq!(parse("/general"), Some(Command::General));
+        assert_eq!(parse("/g"), Some(Command::General));
     }
 
     #[test]

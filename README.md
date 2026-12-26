@@ -39,6 +39,13 @@ Página web: **https://bluebl.surge.sh**
 - **Menciones `@apodo`.** Si escribes `@` y el apodo de alguien de la malla,
   el mensaje viaja como `ChatMessage` binario con `mentions` (compatible con
   la app Android) y, cuando te mencionan, la línea se marca con «te mencionó».
+- **Privados cifrados (solo alcance directo).** Con `/dm APODO` — o `intro`
+  sobre un par en el panel Pares — se abre un hilo privado por persona.
+  Cada mensaje viaja cifrado con X25519 (claves Noise de identidad) + HKDF +
+  ChaCha20-Poly1305, firmado con Ed25519 y dirigido al peer ID del
+  destinatario; solo se envía por el enlace BLE directo con esa persona, sin
+  relevo ni difusión, y el historial queda separado de `#general`. `Esc`
+  (con la entrada vacía) o `/general` vuelven al chat público.
 - **42 temas** en cuatro categorías (base y accesibilidad, terminales,
   juegos, cine), con selector en caliente (Ctrl+T) y persistencia.
 - **Panel adaptable.** Pantalla ancha con la lista de pares a la izquierda;
@@ -159,7 +166,8 @@ Dentro del programa:
 
 | Tecla | Acción |
 |---|---|
-| `intro` | enviar mensaje |
+| `intro` | enviar mensaje (en Pares: abrir privado con el par seleccionado) |
+| `esc` | limpiar entrada; vacía: volver a `#general` |
 | `tab` | cambiar de panel |
 | `↑ ↓` / `avpag` `rePag` | desplazar el chat |
 | `f1` o `ctrl+H` | ayuda (`/help`) |
@@ -181,6 +189,7 @@ Comandos de chat:
 /pair            QR + huella            /fp [apodo]     huella para comparar
 /accept APODO    contacto verificado    /deps           radio del sistema
 /clear           vaciar el chat         /nodo           modo nodo (repetidor)
+/dm APODO        privado cifrado        /general        volver a #general
 /help            esta ayuda
 ```
 
@@ -196,9 +205,9 @@ que la red llega más lejos. Tres formas de activarlo:
   `~/.config/bluebl/nodo.log` y se detiene con `bluebl --nodo --off`.
 
 Con honestidad: el modo nodo sólo reenvía el **chat público en
-difusión** que ya circula por la malla. No hay mensajes dirigidos ni
-privados entre teléfonos que BlueBl pueda descifrar ni reenviar; la
-malla de BlueBl es sala pública de barrio, no correspondencia.
+difusión** que ya circula por la malla. Los privados cifrados nunca pasan
+por un nodo repetidor: van dirigidos y solo se entregan por enlace directo
+entre las dos personas, así que un nodo no puede leerlos ni reenviarlos.
 
 ## Configuración
 

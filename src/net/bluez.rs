@@ -233,6 +233,15 @@ fn bridge_commands(cmd_rx: Receiver<NetCommand>) -> tokio_mpsc::Receiver<NetComm
     rx
 }
 
+/// Claves y capacidades anunciadas por un peer (para verificar y descifrar
+/// privados entrantes).
+#[derive(Clone)]
+struct KnownPeer {
+    noise_public: [u8; 32],
+    signing_public: [u8; 32],
+    can_private: bool,
+}
+
 /// Enlace activo con un vecino: peripheral + characteristic del wire format.
 struct PeerLink {
     peripheral: Peripheral,
@@ -330,6 +339,7 @@ async fn run(
     let mut seen: HashSet<[u8; 8]> = HashSet::new();
     let mut seen_order: VecDeque<[u8; 8]> = VecDeque::new();
     let mut reassembler = Reassembler::default();
+    let mut peer_keys: HashMap<String, KnownPeer> = HashMap::new();
     let (peer_tx, mut peer_rx) = tokio_mpsc::channel::<(PeripheralId, Vec<u8>)>(128);
 
     let mut announce_tick = tokio::time::interval(ANNOUNCE_INTERVAL);
@@ -358,6 +368,10 @@ async fn run(
                         // Avisamos a la TUI para que el par no quede eterno.
                         if let Some(link) = links.remove(&id) {
                             if let Some(hex_id) = link.peer_hex {
+                                let _ = events.send(MeshEvent::DirectLink {
+                                    id: hex_id.clone(),
+                                    direct: false,
+                                });
                                 let _ = events.send(MeshEvent::PeerLeft { id: hex_id });
                             }
                         }
@@ -370,7 +384,7 @@ async fn run(
             Some(bytes) = incoming_rx.recv() => {
                 handle_packet(
                     bytes, None, &my_peer, &links, &mut seen, &mut seen_order,
-                    &mut reassembler, events, &char, &conn,
+                    &mut reassembler, &identity, &mut peer_keys, events, &char, &conn,
                 ).await;
             }
 
@@ -378,7 +392,7 @@ async fn run(
             Some((id, bytes)) = peer_rx.recv() => {
                 handle_packet(
                     bytes, Some(id), &my_peer, &links, &mut seen, &mut seen_order,
-                    &mut reassembler, events, &char, &conn,
+                    &mut reassembler, &identity, &mut peer_keys, events, &char, &conn,
                 ).await;
             }
 
@@ -387,6 +401,39 @@ async fn run(
                 match cmd {
                     NetCommand::SendPacket(bytes) => {
                         broadcast(&links, &bytes, &char, &conn, None).await;
+                    }
+                    NetCommand::SendDirect { peer_hex, packets } => {
+                        // Solo por el enlace directo con ese peer: nada de
+                        // broadcast ni de notificar a otros suscritos.
+                        let target = links
+                            .values()
+                            .find(|l| l.peer_hex.as_deref() == Some(peer_hex.as_str()));
+                        match target {
+                            Some(link) => {
+                                let mut ok = true;
+                                for frame in &packets {
+                                    if link
+                                        .peripheral
+                                        .write(
+                                            &link.characteristic,
+                                            frame,
+                                            WriteType::WithoutResponse,
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !ok {
+                                    let _ = events.send(MeshEvent::PrivateFailed { id: peer_hex });
+                                }
+                            }
+                            None => {
+                                let _ = events.send(MeshEvent::PrivateFailed { id: peer_hex });
+                            }
+                        }
                     }
                     NetCommand::SetNickname(new) => {
                         // El anuncio y el announce periódico usan este nick:
@@ -499,9 +546,15 @@ async fn try_link(
         PeerLink {
             peripheral,
             characteristic,
-            peer_hex,
+            peer_hex: peer_hex.clone(),
         },
     );
+    if let Some(hex_id) = peer_hex {
+        let _ = events.send(MeshEvent::DirectLink {
+            id: hex_id,
+            direct: true,
+        });
+    }
     let _ = events.send(MeshEvent::Status(format!("vecino conectado: {label}")));
 }
 
@@ -562,7 +615,10 @@ async fn emit_value_changed(conn: &zbus::Connection, value: &[u8]) {
 
 /// Construye y firma el ANNOUNCE de identidad.
 fn build_announce(identity: &Identity, nickname: &str) -> Result<Packet, String> {
-    let ann = Announcement::new(nickname, identity.noise_public(), identity.signing_public());
+    let mut ann = Announcement::new(nickname, identity.noise_public(), identity.signing_public());
+    ann.capabilities = Some(crate::proto::announce::Capabilities(
+        crate::private_chat::CAP_PRIVATE,
+    ));
     let payload = ann.encode().map_err(|e| e.to_string())?;
     let mut pkt = Packet::new(msg_type::ANNOUNCE, identity.peer_id(), payload);
     pkt.recipient = Some(BROADCAST);
@@ -598,6 +654,8 @@ async fn handle_packet(
     seen: &mut HashSet<[u8; 8]>,
     seen_order: &mut VecDeque<[u8; 8]>,
     reassembler: &mut Reassembler,
+    identity: &Identity,
+    peer_keys: &mut HashMap<String, KnownPeer>,
     events: &Sender<MeshEvent>,
     char: &CharHandle,
     conn: &zbus::Connection,
@@ -655,14 +713,72 @@ async fn handle_packet(
             if !crate::identity::matches_claimed_peer_id(&claimed, &ann.noise_public) {
                 return;
             }
+            let can_private = ann
+                .capabilities
+                .as_ref()
+                .is_some_and(|c| c.contains(crate::private_chat::CAP_PRIVATE));
+            peer_keys.insert(
+                claimed.clone(),
+                KnownPeer {
+                    noise_public: ann.noise_public,
+                    signing_public: ann.signing_public,
+                    can_private,
+                },
+            );
             let _ = events.send(MeshEvent::PeerJoined {
                 id: claimed,
                 nickname: ann.nickname,
                 noise_public: hex::encode(ann.noise_public),
                 signing_public: hex::encode(ann.signing_public),
+                can_private,
             });
         }
         msg_type::MESSAGE => {
+            if !packet.is_broadcast() {
+                // Privado cifrado dirigido a nosotros: emisor conocido,
+                // firma Ed25519 válida, sobre v1 descifrable con nuestras
+                // claves. Cualquier fallo se ignora en silencio.
+                let sender_hex = hex::encode(packet.sender);
+                let Some(keys) = peer_keys.get(&sender_hex).cloned() else {
+                    return;
+                };
+                if !keys.can_private {
+                    return;
+                }
+                if !crate::identity::matches_claimed_peer_id(&sender_hex, &keys.noise_public) {
+                    return;
+                }
+                let Ok(vk) = ed25519_dalek::VerifyingKey::from_bytes(&keys.signing_public) else {
+                    return;
+                };
+                if !packet.verify(&vk).unwrap_or(false) {
+                    return;
+                }
+                let Ok(inner) = crate::private_chat::open(
+                    identity,
+                    &keys.noise_public,
+                    &packet.sender,
+                    my_peer,
+                    packet.timestamp,
+                    &packet.payload,
+                ) else {
+                    return;
+                };
+                if !inner.is_private || inner.content.is_empty() || inner.sender.is_empty() {
+                    return;
+                }
+                wire_log(&format!(
+                    "PRIVADO de {} ({} B)",
+                    sender_hex,
+                    inner.content.len()
+                ));
+                let _ = events.send(MeshEvent::PrivateMessage {
+                    from: sender_hex,
+                    nick: Some(inner.sender),
+                    text: inner.content,
+                });
+                return;
+            }
             // Texto plano (broadcast público) o payload binario con canal.
             let decoded = ChatMessage::decode(&packet.payload)
                 .ok()

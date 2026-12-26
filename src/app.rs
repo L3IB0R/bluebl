@@ -6,7 +6,7 @@ use crate::identity::Identity;
 use crate::mesh::MeshEvent;
 use crate::themes::{self, Theme};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 
 /// Densidad de la interfaz (equivalente al ajuste de tamaño de letra del
@@ -146,6 +146,10 @@ pub struct Peer {
     /// para compararla con la del teléfono y se guarda el contacto.
     pub noise_public: String,
     pub signing_public: String,
+    /// El anuncio declara la capacidad de privados cifrados.
+    pub can_private: bool,
+    /// Hay enlace BLE directo ahora mismo (requisito del privado).
+    pub direct: bool,
 }
 
 /// Caja de texto con cursor por caracteres (UTF-8 seguro).
@@ -224,6 +228,10 @@ pub struct App {
     pub theme_idx: usize,
     pub density: Density,
     pub messages: HashMap<String, Vec<ChatLine>>,
+    /// Hilo privado abierto: peer ID del destinatario (None = #general).
+    pub active_dm: Option<String>,
+    /// Peers con enlace BLE directo (según el backend).
+    pub direct_peers: HashSet<String>,
     pub peers: Vec<Peer>,
     /// Selección dentro del panel Pares (↑↓ con el foco ahí).
     pub peer_sel: usize,
@@ -274,6 +282,8 @@ impl App {
             theme_idx,
             density,
             messages,
+            active_dm: None,
+            direct_peers: HashSet::new(),
             peers: Vec::new(),
             peer_sel: 0,
             contacts,
@@ -299,14 +309,45 @@ impl App {
         &self.themes[self.theme_idx]
     }
 
-    /// Único canal: #general.
+    /// Canal público único: #general (se conserva para la cabecera).
     pub fn channel(&self) -> &'static str {
         GENERAL
     }
 
+    /// Clave del hilo visible: `#general` o `dm:<peer_id>`.
+    pub fn channel_key(&self) -> String {
+        match &self.active_dm {
+            Some(id) => format!("dm:{id}"),
+            None => GENERAL.to_string(),
+        }
+    }
+
+    /// Título visible del hilo activo.
+    pub fn channel_title(&self) -> String {
+        match &self.active_dm {
+            None => GENERAL.to_string(),
+            Some(id) => {
+                let p = self.peers.iter().find(|p| &p.id == id);
+                let name = p
+                    .map(|p| p.nickname.clone())
+                    .unwrap_or_else(|| id.chars().take(8).collect());
+                let link = p.is_some_and(|p| p.direct);
+                format!(
+                    "Privado con {name} · {}",
+                    if link {
+                        "solo alcance directo (enlace activo)"
+                    } else {
+                        "sin enlace directo"
+                    }
+                )
+            }
+        }
+    }
+
     pub fn lines(&self) -> &[ChatLine] {
+        let key = self.channel_key();
         self.messages
-            .get(self.channel())
+            .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
     }
@@ -317,15 +358,57 @@ impl App {
     }
 
     fn push_line(&mut self, line: ChatLine) {
-        let ch = self.channel().to_string();
-        let list = self.messages.entry(ch).or_default();
+        let ch = self.channel_key();
+        self.push_line_in(&ch, line);
+    }
+
+    fn push_line_in(&mut self, ch: &str, line: ChatLine) {
+        let list = self.messages.entry(ch.to_string()).or_default();
         list.push(line);
         // Límite de memoria.
         if list.len() > 2_000 {
             let drain = list.len() - 2_000;
             list.drain(0..drain);
         }
+        if ch == self.channel_key() {
+            self.scroll = 0;
+        }
+    }
+
+    /// Vuelve al chat público #general.
+    pub fn open_general(&mut self) {
+        self.active_dm = None;
+        self.panel = Panel::Chat;
         self.scroll = 0;
+    }
+
+    /// Abre el hilo privado con un peer (por peer ID).
+    pub fn open_dm(&mut self, peer_id: &str) {
+        let Some(p) = self.peers.iter().find(|p| p.id == peer_id).cloned() else {
+            self.error(format!(
+                "no veo a «{}» en la malla — prueba /who",
+                &peer_id.chars().take(8).collect::<String>()
+            ));
+            return;
+        };
+        if !p.can_private {
+            self.error(format!(
+                "{} usa una versión sin privados cifrados; pídele actualizar BlueBl",
+                p.nickname
+            ));
+            return;
+        }
+        self.active_dm = Some(p.id.clone());
+        self.panel = Panel::Chat;
+        self.scroll = 0;
+        let key = format!("dm:{}", p.id);
+        self.messages.entry(key).or_default();
+        if !p.direct {
+            self.error(format!(
+                "privado con {} · sin enlace directo: acércate para poder enviar",
+                p.nickname
+            ));
+        }
     }
 
     pub fn system(&mut self, text: impl Into<String>) {
@@ -420,6 +503,7 @@ impl App {
                     nickname,
                     noise_public,
                     signing_public,
+                    can_private,
                 } => {
                     // Un contacto se verifica por sus claves: si cambian,
                     // no es (ya no es) la persona que emparejaste.
@@ -435,6 +519,8 @@ impl App {
                                 verified,
                                 noise_public: noise_public.clone(),
                                 signing_public: signing_public.clone(),
+                                can_private,
+                                direct: self.direct_peers.contains(&id),
                             });
                             if verified {
                                 self.system(format!("★ {nickname} — contacto verificado"));
@@ -457,10 +543,78 @@ impl App {
                             p.verified = verified;
                             p.noise_public = noise_public;
                             p.signing_public = signing_public;
+                            p.can_private = can_private;
                         }
                     }
                 }
+                MeshEvent::DirectLink { id, direct } => {
+                    if direct {
+                        self.direct_peers.insert(id.clone());
+                    } else {
+                        self.direct_peers.remove(&id);
+                    }
+                    if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+                        p.direct = direct;
+                    }
+                }
+                MeshEvent::PrivateMessage { from, nick, text } => {
+                    let sender = self
+                        .peers
+                        .iter()
+                        .find(|p| p.id == from)
+                        .map(|p| p.nickname.clone())
+                        .or(nick.filter(|n| !n.is_empty()))
+                        .unwrap_or_else(|| from.chars().take(8).collect());
+                    let key = format!("dm:{from}");
+                    self.push_line_in(
+                        &key,
+                        ChatLine {
+                            time: now_hm(),
+                            kind: LineKind::Peer,
+                            sender: sender.clone(),
+                            text,
+                            mentions_me: false,
+                        },
+                    );
+                    if self.active_dm.as_deref() != Some(from.as_str()) {
+                        let notice = format!(
+                            "🔒 privado nuevo de {sender} — ábrelo con /dm {sender} o en Pares"
+                        );
+                        self.push_line_in(
+                            GENERAL,
+                            ChatLine {
+                                time: now_hm(),
+                                kind: LineKind::System,
+                                sender: String::new(),
+                                text: notice,
+                                mentions_me: false,
+                            },
+                        );
+                    }
+                }
+                MeshEvent::PrivateFailed { id } => {
+                    let name = self
+                        .peers
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.nickname.clone())
+                        .unwrap_or_else(|| id.chars().take(8).collect::<String>());
+                    let key = format!("dm:{id}");
+                    self.push_line_in(
+                        &key,
+                        ChatLine {
+                            time: now_hm(),
+                            kind: LineKind::Error,
+                            sender: String::new(),
+                            text: format!(
+                                "no se pudo entregar a {name}: sin enlace directo (solo viaja a quien está cerca)"
+                            ),
+                            mentions_me: false,
+                        },
+                    );
+                }
                 MeshEvent::PeerLeft { id } => {
+                    self.direct_peers.remove(&id);
                     if let Some(pos) = self.peers.iter().position(|p| p.id == id) {
                         let p = self.peers.remove(pos);
                         self.system(format!("• {} deja la malla", p.nickname));
@@ -492,13 +646,16 @@ impl App {
                         .unwrap_or_else(|| from.chars().take(8).collect());
 
                     let mentions_me = mentions_me(&mentions, &self.nickname);
-                    self.push_line(ChatLine {
-                        time: now_hm(),
-                        kind: LineKind::Peer,
-                        sender,
-                        text,
-                        mentions_me,
-                    });
+                    self.push_line_in(
+                        GENERAL,
+                        ChatLine {
+                            time: now_hm(),
+                            kind: LineKind::Peer,
+                            sender,
+                            text,
+                            mentions_me,
+                        },
+                    );
                 }
                 MeshEvent::Status(s) => self.status = s,
             }
@@ -619,8 +776,24 @@ impl App {
             // F6 entra en modo nodo (con confirmación) o sale de él.
             KeyCode::F(6) => self.toggle_node(),
             KeyCode::Tab => self.panel = self.panel.next(),
-            KeyCode::Enter => self.send(),
-            KeyCode::Esc => self.input.clear(),
+            KeyCode::Enter => {
+                if self.panel == Panel::Pares && !self.peers.is_empty() {
+                    // Con el foco en Pares, intro abre el privado con el
+                    // par seleccionado.
+                    let idx = self.peer_sel.min(self.peers.len() - 1);
+                    let id = self.peers[idx].id.clone();
+                    self.open_dm(&id);
+                } else {
+                    self.send();
+                }
+            }
+            KeyCode::Esc => {
+                if !self.input.is_empty() {
+                    self.input.clear();
+                } else if self.active_dm.is_some() {
+                    self.open_general();
+                }
+            }
             // Con el foco en un panel lateral, ↑↓ seleccionan ahí; en el
             // chat siguen desplazando la conversación.
             KeyCode::Up => match self.panel {
@@ -661,9 +834,42 @@ impl App {
                 Some(cmd) => self.run_command(cmd),
                 None => self.error("comando incompleto — /help"),
             }
+        } else if let Some(id) = self.active_dm.clone() {
+            let peer = self.peers.iter().find(|p| p.id == id).cloned();
+            let name = peer
+                .as_ref()
+                .map(|p| p.nickname.clone())
+                .unwrap_or_else(|| id.chars().take(8).collect());
+            let Some(peer) = peer else {
+                self.error(format!(
+                    "sin enlace directo con {name}: los privados solo viajan a quien está cerca"
+                ));
+                return;
+            };
+            if !peer.can_private {
+                self.error(format!(
+                    "{name} usa una versión sin privados cifrados; pídele actualizar BlueBl"
+                ));
+                return;
+            }
+            if !peer.direct {
+                self.error(format!(
+                    "sin enlace directo con {name}: los privados solo viajan a quien está cerca"
+                ));
+                return;
+            }
+            self.panel = Panel::Chat;
+            let line = ChatLine {
+                time: now_hm(),
+                kind: LineKind::Own,
+                sender: self.nickname.clone(),
+                text: text.clone(),
+                mentions_me: false,
+            };
+            self.push_line(line);
+            self.transmit_private(&peer, &text);
         } else {
-            // Todo lo que se escribe va al general: sin canales ni MDs, el
-            // foco en Pares sólo sirve para mirar la lista.
+            // Texto normal: al chat público #general.
             self.panel = Panel::Chat;
             let line = ChatLine {
                 time: now_hm(),
@@ -674,6 +880,83 @@ impl App {
             };
             self.push_line(line);
             self.transmit(&text);
+        }
+    }
+
+    /// Cifra (X25519 + HKDF + ChaCha20-Poly1305) y transmite un privado
+    /// SOLO por el enlace directo con ese peer. Nunca hay relevo.
+    fn transmit_private(&mut self, peer: &Peer, text: &str) {
+        use crate::net::{fragment_packet, NetCommand};
+        use crate::proto::packet::msg_type;
+        use crate::proto::Packet;
+
+        let Some(net) = self.net.clone() else {
+            return; // sin radio: el mensaje queda en pantalla
+        };
+        let Some(peer_id): Option<[u8; 8]> = hex::decode(&peer.id)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+        else {
+            self.error("el peer ID de destino es ilegible");
+            return;
+        };
+        let Some(noise): Option<[u8; 32]> = hex::decode(&peer.noise_public)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+        else {
+            self.error("la clave pública del destino es ilegible");
+            return;
+        };
+        let now = crate::proto::packet::now_millis();
+        let mut nonce = [0u8; 12];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+        let envelope = match crate::private_chat::seal(
+            &self.identity,
+            &noise,
+            &peer_id,
+            &self.nickname,
+            text,
+            now,
+            &nonce,
+            None,
+            true,
+        ) {
+            Ok(e) => e,
+            Err(e) => {
+                self.error(format!("no se pudo cifrar el privado: {e}"));
+                return;
+            }
+        };
+        let mut pkt = Packet::new(msg_type::MESSAGE, self.identity.peer_id(), envelope);
+        pkt.timestamp = now;
+        pkt.ttl = 1;
+        pkt.recipient = Some(peer_id);
+        if let Err(e) = pkt.sign(self.identity.signing_key()) {
+            self.error(format!("no se pudo firmar el privado: {e}"));
+            return;
+        }
+        let frames: Vec<Vec<u8>> = match fragment_packet(&pkt) {
+            Ok(Some(frags)) => frags.iter().filter_map(|f| f.encode(true).ok()).collect(),
+            Ok(None) => match pkt.encode(true) {
+                Ok(b) => vec![b],
+                Err(e) => {
+                    self.error(format!("no se pudo codificar el privado: {e}"));
+                    return;
+                }
+            },
+            Err(e) => {
+                self.error(format!("no se pudo preparar el privado: {e}"));
+                return;
+            }
+        };
+        if net
+            .send(NetCommand::SendDirect {
+                peer_hex: peer.id.clone(),
+                packets: frames,
+            })
+            .is_err()
+        {
+            self.error("la radio no acepta el paquete");
         }
     }
 
@@ -943,6 +1226,28 @@ impl App {
             Command::Fp(nick) => {
                 self.print_fingerprint(nick.as_deref());
             }
+            Command::Dm(target) => {
+                let t = target.trim();
+                if t.is_empty() {
+                    self.error("uso: /dm APODO");
+                    return;
+                }
+                let lower = t.to_lowercase();
+                let found = self
+                    .peers
+                    .iter()
+                    .find(|p| {
+                        p.nickname.eq_ignore_ascii_case(t)
+                            || p.id == lower
+                            || (lower.len() >= 4 && p.id.starts_with(&lower))
+                    })
+                    .map(|p| p.id.clone());
+                match found {
+                    Some(id) => self.open_dm(&id),
+                    None => self.error(format!("no veo a «{t}» en la malla — prueba /who")),
+                }
+            }
+            Command::General => self.open_general(),
             Command::Nodo => self.toggle_node(),
             Command::Unknown(name) => {
                 self.error(format!("comando desconocido: /{name} — prueba /help"));
@@ -1239,6 +1544,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         tx.send(MeshEvent::Message {
@@ -1264,6 +1570,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         // El announce está validado por clave pública: manda sobre lo que
@@ -1384,6 +1691,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1410,6 +1718,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         tx.send(MeshEvent::Message {
@@ -1484,6 +1793,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: hex::encode(other.noise_public()),
             signing_public: hex::encode(other.signing_public()),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1509,6 +1819,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: hex::encode(other.noise_public()),
             signing_public: hex::encode(other.signing_public()),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1552,6 +1863,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: parts[2].to_string(),
             signing_public: parts[3].to_string(),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1563,6 +1875,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: "00".repeat(32),
             signing_public: "11".repeat(32),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1676,6 +1989,7 @@ mod tests {
             nickname: "luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1714,6 +2028,7 @@ mod tests {
             nickname: "Luna".into(),
             noise_public: String::new(),
             signing_public: String::new(),
+            can_private: true,
         })
         .unwrap();
         app.drain_mesh();
@@ -1730,5 +2045,139 @@ mod tests {
         assert_eq!(msg.sender, "prueba");
         assert_eq!(msg.content, "hola @luna y otra vez @LUNA, @nadie!");
         assert_eq!(msg.mentions, vec!["Luna".to_string()]);
+    }
+
+    fn joined(app: &mut App, tx: &std::sync::mpsc::Sender<MeshEvent>, id: &str, nick: &str, can_private: bool) {
+        tx.send(MeshEvent::PeerJoined {
+            id: id.into(),
+            nickname: nick.into(),
+            noise_public: "aa".repeat(32),
+            signing_public: "bb".repeat(32),
+            can_private,
+        })
+        .unwrap();
+        app.drain_mesh();
+    }
+
+    #[test]
+    fn privado_recibido_va_a_su_hilo_y_no_al_general() {
+        let (mut app, tx) = test_app();
+        joined(&mut app, &tx, "aabbccdd00112233", "luna", true);
+        tx.send(MeshEvent::PrivateMessage {
+            from: "aabbccdd00112233".into(),
+            nick: Some("luna".into()),
+            text: "secreto uno".into(),
+        })
+        .unwrap();
+        app.drain_mesh();
+        // En general no aparece el texto, solo un aviso.
+        assert!(app.lines().iter().all(|l| l.text != "secreto uno"));
+        assert!(app
+            .lines()
+            .iter()
+            .any(|l| l.kind == LineKind::System && l.text.contains("privado nuevo")));
+        // /dm luna abre el hilo y ahí está el mensaje.
+        for c in "/dm luna".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        assert_eq!(app.active_dm.as_deref(), Some("aabbccdd00112233"));
+        assert!(app.lines().iter().any(|l| l.kind == LineKind::Peer && l.text == "secreto uno"));
+        // Esc con la entrada vacía vuelve a #general.
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.active_dm, None);
+        assert_eq!(app.channel_key(), "#general");
+    }
+
+    #[test]
+    fn privado_sin_enlace_directo_se_rechaza() {
+        let (mut app, tx) = test_app();
+        joined(&mut app, &tx, "aabbccdd00112233", "luna", true);
+        for c in "/dm luna".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        assert_eq!(app.active_dm.as_deref(), Some("aabbccdd00112233"));
+        assert!(app.lines().iter().any(|l| l.kind == LineKind::Error && l.text.contains("sin enlace directo")));
+
+        for c in "hola".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        assert!(!app.lines().iter().any(|l| l.kind == LineKind::Own && l.text == "hola"));
+        assert!(app.lines().iter().any(|l| l.kind == LineKind::Error && l.text.contains("sin enlace directo")));
+
+        // Llega el enlace directo: ahora sí se envía (sin radio queda local).
+        tx.send(MeshEvent::DirectLink {
+            id: "aabbccdd00112233".into(),
+            direct: true,
+        })
+        .unwrap();
+        app.drain_mesh();
+        assert!(app.peers[0].direct);
+        for c in "hola".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        assert!(app.lines().iter().any(|l| l.kind == LineKind::Own && l.text == "hola"));
+        // El general sigue sin ese mensaje.
+        assert!(app.messages.get(GENERAL).unwrap().iter().all(|l| l.text != "hola"));
+    }
+
+    #[test]
+    fn privado_requiere_capacidad() {
+        let (mut app, tx) = test_app();
+        joined(&mut app, &tx, "aabbccdd00112233", "viejo", false);
+        for c in "/dm viejo".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        assert_eq!(app.active_dm, None);
+        assert!(app.lines().iter().any(|l| l.kind == LineKind::Error && l.text.contains("sin privados cifrados")));
+    }
+
+    #[test]
+    fn enter_en_pares_abre_privado() {
+        let (mut app, tx) = test_app();
+        joined(&mut app, &tx, "aabbccdd00112233", "luna", true);
+        tx.send(MeshEvent::DirectLink {
+            id: "aabbccdd00112233".into(),
+            direct: true,
+        })
+        .unwrap();
+        app.drain_mesh();
+        app.panel = Panel::Pares;
+        app.peer_sel = 0;
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.active_dm.as_deref(), Some("aabbccdd00112233"));
+        assert_eq!(app.panel, Panel::Chat);
+        assert!(app.channel_title().contains("Privado con luna"));
+    }
+
+    #[test]
+    fn fallo_de_entrega_avisa_en_el_hilo() {
+        let (mut app, tx) = test_app();
+        joined(&mut app, &tx, "aabbccdd00112233", "luna", true);
+        tx.send(MeshEvent::PrivateFailed {
+            id: "aabbccdd00112233".into(),
+        })
+        .unwrap();
+        app.drain_mesh();
+        assert!(app.active_dm.is_none());
+        assert!(app
+            .messages
+            .get(GENERAL)
+            .unwrap()
+            .iter()
+            .all(|l| !l.text.contains("no se pudo entregar")));
+        for c in "/dm luna".chars() {
+            app.input.insert(c);
+        }
+        app.send();
+        // El error de entrega ya estaba en dm:aabb… y ahora se ve.
+        assert!(app
+            .lines()
+            .iter()
+            .any(|l| l.kind == LineKind::Error && l.text.contains("no se pudo entregar")));
     }
 }

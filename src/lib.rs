@@ -10,6 +10,7 @@ pub mod net;
 #[cfg(unix)]
 pub mod nodo;
 pub mod pairing;
+pub mod private_chat;
 pub mod proto;
 pub mod themes;
 pub mod ui;

@@ -18,6 +18,12 @@ mod bluez;
 pub enum NetCommand {
     /// Packet ya codificado y firmado: transmitirlo a todos los vecinos.
     SendPacket(Vec<u8>),
+    /// Paquete(s) dirigidos: escribir SOLO en el enlace directo con ese
+    /// peer (privados cifrados; sin relevo ni difusión).
+    SendDirect {
+        peer_hex: String,
+        packets: Vec<Vec<u8>>,
+    },
     /// Cambiar el apodo visible en la malla.
     SetNickname(String),
     /// Parar el backend.

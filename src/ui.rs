@@ -79,10 +79,11 @@ const NODO_TEXTO: &[&str] = &[
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     let pal = &app.theme().palette;
     let wide = area.width >= 100;
+    let title = app.channel_title();
     let left = if wide {
-        format!(" BlueBl · {} ", app.channel())
+        format!(" BlueBl · {title} ")
     } else {
-        format!(" {} ", app.channel())
+        format!(" {title} ")
     };
     let right = format!(
         " {} · {} · {} ",
@@ -165,11 +166,13 @@ fn draw_peers(f: &mut Frame, app: &App, area: Rect) {
                     ("● ", Style::default().fg(pal.accent2))
                 };
                 let star = if p.verified { "★ " } else { "" };
+                let lock = if p.direct && p.can_private { "🔒" } else { "" };
                 Line::from(vec![
                     Span::styled(symbol, st),
                     Span::styled(star, Style::default().fg(pal.accent)),
                     Span::styled(p.nickname.clone(), style(pal.fg)),
                     Span::styled(format!(" {}", &p.id[..8]), style(pal.dim)),
+                    Span::styled(lock, Style::default().fg(pal.accent)),
                 ])
             })
             .collect()
@@ -184,7 +187,8 @@ fn draw_peers(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_chat(f: &mut Frame, app: &App, area: Rect, bordered: bool) {
     let pal = &app.theme().palette;
-    let block = panel_block(app.channel(), app, bordered);
+    let title = app.channel_title();
+    let block = panel_block(&title, app, bordered);
     let inner = if bordered { block.inner(area) } else { area };
     f.render_widget(block.style(Style::default().fg(pal.fg).bg(pal.bg)), area);
 
@@ -287,8 +291,13 @@ fn draw_chat(f: &mut Frame, app: &App, area: Rect, bordered: bool) {
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
     let pal = &app.theme().palette;
     let bordered = area.height >= 2;
+    let input_title = if app.active_dm.is_some() {
+        " privado cifrado · solo alcance directo "
+    } else {
+        " mensaje "
+    };
     let mut block = Block::default()
-        .title(" mensaje ")
+        .title(input_title)
         .style(Style::default().fg(pal.fg).bg(pal.input_bg));
     if bordered {
         block = block
@@ -322,7 +331,11 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let pal = &app.theme().palette;
     let id = app.peer_id_hex();
     let left = format!(" ⌬ {} · {} pares ", &id[..8], app.peers.len());
-    let channel = format!(" {}", app.channel());
+    let channel = if app.active_dm.is_some() {
+        String::from(" 🔒 privado")
+    } else {
+        format!(" {}", app.channel())
+    };
     let status = format!(" {} ", app.status);
 
     // Pistas de atajos a la derecha, en tono discreto. Escalera: se pinta
