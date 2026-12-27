@@ -38,7 +38,7 @@ Página web: **https://bluebl.surge.sh**
   cruzados de canales ajenos.
 - **Menciones `@apodo`.** Si escribes `@` y el apodo de alguien de la malla,
   el mensaje viaja como `ChatMessage` binario con `mentions` (compatible con
-  la app Android) y, cuando te mencionan, la línea se marca con «te mencionó».
+  la app Android) y, cuando te mencionan, la línea se resalta en color de acento y negrita (sin etiqueta extra: el @apodo del mensaje lo explica).
 - **Privados cifrados (solo alcance directo).** Con `/dm APODO` — o `intro`
   sobre un par en el panel Pares — se abre un hilo privado por persona.
   Cada mensaje viaja cifrado con X25519 (claves Noise de identidad) + HKDF +
